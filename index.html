@@ -284,6 +284,22 @@
     });
   }
 
+  // Уникальный безопасный идентификатор для названия шкафа (любые символы, в т.ч. кириллица)
+  function cabKey(name) {
+    return Array.from(new TextEncoder().encode(name)).map(function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  }
+
+  // Безопасно вставляет значение в onclick="fn('...')" (апострофы, кавычки, & и < не ломают кнопку)
+  function jsArg(str) {
+    return String(str).replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+      .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  // Экранирует текст для показа на странице
+  function escHtml(str) {
+    return String(str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   // Считает общее количество товара по всем шкафам
   function sumCabinets(cabinets) {
     let sum = 0;
@@ -578,26 +594,26 @@
     html += '<strong>Места хранения:</strong><br>';
     Object.keys(product.cabinets).forEach(function(cabinetName) {
       const currentQty = product.cabinets[cabinetName];
-      const safeId = productId + '-' + cabinetName.replace(/[^a-zA-Z0-9]/g, '_');
+      const safeId = productId + '-' + cabKey(cabinetName);
       html += '<div class="cabinet-row">' +
-        '<div>📦 Шкаф: <strong>' + cabinetName + '</strong></div>' +
+        '<div>📦 Шкаф: <strong>' + escHtml(cabinetName) + '</strong></div>' +
         '<div class="qty-controls">' +
-          '<button class="qty-btn btn-minus" onclick="changeQty(\'' + productId + '\',\'' + cabinetName + '\',-1)">−</button>' +
+          '<button class="qty-btn btn-minus" onclick="changeQty(\'' + jsArg(productId) + '\',\'' + jsArg(cabinetName) + '\',-1)">−</button>' +
           '<div class="qty-display" id="qty-' + safeId + '">' + currentQty + ' шт.</div>' +
-          '<button class="qty-btn btn-plus" onclick="changeQty(\'' + productId + '\',\'' + cabinetName + '\',1)">+</button>' +
+          '<button class="qty-btn btn-plus" onclick="changeQty(\'' + jsArg(productId) + '\',\'' + jsArg(cabinetName) + '\',1)">+</button>' +
         '</div></div>';
     });
     resultDiv.innerHTML = html;
   }
 
   window.changeQty = async function(productId, cabinetName, delta) {
-    const safeId = productId + '-' + cabinetName.replace(/[^a-zA-Z0-9]/g, '_');
+    const safeId = productId + '-' + cabKey(cabinetName);
     const qtyDisplay = document.getElementById('qty-' + safeId);
     let currentQty = parseInt(qtyDisplay.innerText, 10);
     let newQty = Math.max(0, currentQty + delta);
     qtyDisplay.innerText = "⏳";
     try {
-      const response = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + cabinetName + ".json", {
+      const response = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + encodeURIComponent(cabinetName) + ".json", {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newQty)
@@ -732,12 +748,12 @@
 
     let cabHtml = '';
     Object.keys(cabinets).forEach(function(cabName) {
-      const safeKey = cabName.replace(/[^a-zA-Z0-9]/g, '_');
+      const safeKey = cabKey(cabName);
       cabHtml += '<div class="edit-cabinet-row" id="cabrow-' + safeKey + '">' +
-        '<span class="edit-cabinet-name">📦 ' + cabName + '</span>' +
+        '<span class="edit-cabinet-name">📦 ' + escHtml(cabName) + '</span>' +
         '<input class="edit-qty-input" type="number" id="editqty-' + safeKey + '" value="' + cabinets[cabName] + '" data-original="' + cabinets[cabName] + '" min="0">' +
-        '<button class="btn-save-edit" onclick="saveCabinetQty(\'' + productId + '\',\'' + cabName + '\')">💾</button>' +
-        '<button class="btn-del-cabinet" onclick="deleteCabinet(\'' + productId + '\',\'' + cabName + '\')">🗑</button>' +
+        '<button class="btn-save-edit" onclick="saveCabinetQty(\'' + jsArg(productId) + '\',\'' + jsArg(cabName) + '\')">💾</button>' +
+        '<button class="btn-del-cabinet" onclick="deleteCabinet(\'' + jsArg(productId) + '\',\'' + jsArg(cabName) + '\')">🗑</button>' +
       '</div><div class="edit-status" id="editstatus-' + safeKey + '"></div>';
     });
 
@@ -866,14 +882,14 @@
   }
 
   window.saveCabinetQty = async function(productId, cabName) {
-    const safeKey = cabName.replace(/[^a-zA-Z0-9]/g, '_');
+    const safeKey = cabKey(cabName);
     const input = document.getElementById('editqty-' + safeKey);
     const oldQty = input.getAttribute('data-original');
     const newQty = parseInt(input.value, 10);
     const statusDiv = document.getElementById('editstatus-' + safeKey);
     statusDiv.innerHTML = '<span style="color:var(--text-muted)">Сохранение...</span>';
     try {
-      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + cabName + ".json", {
+      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + encodeURIComponent(cabName) + ".json", {
         method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(newQty)
       });
       if (r.ok) {
@@ -887,13 +903,13 @@
 
   window.deleteCabinet = async function(productId, cabName) {
     if (!confirm('Удалить шкаф "' + cabName + '"?')) return;
-    const safeKey = cabName.replace(/[^a-zA-Z0-9]/g, '_');
+    const safeKey = cabKey(cabName);
     const input = document.getElementById('editqty-' + safeKey);
     const qtyBefore = input ? input.value : '?';
     const statusDiv = document.getElementById('editstatus-' + safeKey);
     statusDiv.innerHTML = '<span style="color:var(--text-muted)">Удаление...</span>';
     try {
-      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + cabName + ".json", { method: 'DELETE' });
+      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + encodeURIComponent(cabName) + ".json", { method: 'DELETE' });
       if (r.ok) {
         document.getElementById('cabrow-' + safeKey).remove();
         statusDiv.remove();
@@ -910,7 +926,7 @@
     if (!cabName || !qty) { statusDiv.innerHTML = '<span class="error">Заполните поля!</span>'; return; }
     statusDiv.innerHTML = '<span style="color:var(--text-muted)">Сохранение...</span>';
     try {
-      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + cabName + ".json", {
+      const r = await fetch(BASE_URL + "/products/" + productId + "/cabinets/" + encodeURIComponent(cabName) + ".json", {
         method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify(parseInt(qty, 10))
       });
       if (r.ok) {
