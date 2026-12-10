@@ -113,16 +113,22 @@
 </head>
 <body>
 
-<!-- Экран входа — закрывает доступ к вкладкам Поиск/Добавить/Изменить/История -->
-<div id="accessGateModal" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:2000;align-items:center;justify-content:center;flex-direction:column;">
-  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:28px 24px;width:90%;max-width:340px;text-align:center;box-sizing:border-box;">
-    <div style="font-size:28px;margin-bottom:8px;">🔒</div>
-    <div style="font-size:18px;font-weight:bold;color:var(--text);margin-bottom:6px;">Доступ только для сотрудников</div>
-    <div style="font-size:13px;color:var(--text-muted);margin-bottom:18px;">Введите пароль, чтобы продолжить</div>
-    <input id="accessPasswordInput" type="password" placeholder="Пароль..." style="width:100%;padding:12px;border:1px solid var(--border);border-radius:8px;font-size:16px;background:var(--surface2);color:var(--text);margin-bottom:14px;text-align:center;box-sizing:border-box;">
-    <button onclick="checkAccessPassword()" style="width:100%;padding:13px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;font-weight:bold;cursor:pointer;">Войти</button>
-    <div id="accessPasswordError" style="color:var(--red);font-size:13px;margin-top:8px;display:none;">Неверный пароль</div>
+<!-- Экран входа -->
+<div id="accessGateModal" style="display:none;position:fixed;inset:0;background:var(--bg);z-index:2000;align-items:center;justify-content:center;">
+  <div style="background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:20px;width:90%;max-width:340px;text-align:center;color:var(--text);">
+    <div id="gateText" style="font-size:16px;margin-bottom:12px;"></div>
+    <input id="gateInput" style="width:100%;box-sizing:border-box;padding:12px;font-size:18px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text);">
+    <button id="gateBtn" style="width:100%;padding:13px;margin-top:8px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;"></button>
+    <div id="gateError" style="color:var(--red);font-size:14px;margin-top:10px;"></div>
   </div>
+</div>
+
+<div id="reminderBox" style="display:none;position:fixed;left:10px;right:10px;bottom:10px;max-width:460px;margin:auto;background:var(--surface);border:1px solid var(--border);border-radius:16px;padding:20px;z-index:997;color:var(--text);">
+  <div id="reminderText"></div>
+  <button id="remYes" style="width:100%;padding:13px;margin-top:8px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;">Да, продал</button>
+  <button id="remNo" style="width:100%;padding:13px;margin-top:8px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;">Нет, не продал</button>
+  <button id="remEdit" style="width:100%;padding:13px;margin-top:8px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;">Изменить информацию</button>
+  <button id="remNotify" style="width:100%;padding:13px;margin-top:8px;background:var(--blue);color:white;border:none;border-radius:8px;font-size:16px;">🔔 Включить уведомления</button>
 </div>
 
 <div class="container" id="mainApp" style="display:none;">
@@ -224,39 +230,148 @@
   const BASE_URL = "https://storage-assistant-13f70-default-rtdb.europe-west1.firebasedatabase.app";
   const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
-  // ===== ДОСТУП ПО ПАРОЛЮ =====
-  // Пароль: CCRsanitareKatalin07122000 (ниже хранится не сам пароль, а его SHA-256 хэш).
-  const ACCESS_HASH = "385a48d24714489aa3eb82ccd2ec856fc6475f7495e1c844411e7a3c4c04d399";
+  // ===== ДОСТУП ПО ID + БИОМЕТРИЯ =====
+  // Сотрудники: ID и имя
+  const STAFF = { "0498": "Boclaci", "1212": "Vengher", "1313": "Lupușor", "1414": "Cuiban", "1515": "Smolev" };
+  const ALLOWED_IDS = Object.keys(STAFF);
+  const REMIND_EVERY_MS = 10 * 60 * 1000; // как часто напоминать
 
-  async function sha256Hex(text) {
-    const enc = new TextEncoder().encode(text);
-    const buf = await crypto.subtle.digest('SHA-256', enc);
-    return Array.from(new Uint8Array(buf)).map(function(b) { return b.toString(16).padStart(2, '0'); }).join('');
+  const $ = function(i) { return document.getElementById(i); };
+  const rand = function() { return crypto.getRandomValues(new Uint8Array(32)); };
+  const toB64 = function(b) { return btoa(String.fromCharCode.apply(null, new Uint8Array(b))); };
+  const fromB64 = function(t) { return Uint8Array.from(atob(t), function(c) { return c.charCodeAt(0); }); };
+
+  async function db(path, method, body) {
+    const r = await fetch(BASE_URL + '/' + path + '.json', { method: method || 'GET', body: body === undefined ? undefined : JSON.stringify(body) });
+    if (!r.ok) throw new Error('Нет доступа к базе (' + r.status + ')');
+    return r.json();
   }
 
-  async function checkAccessPassword() {
-    const val = document.getElementById('accessPasswordInput').value;
-    const errDiv = document.getElementById('accessPasswordError');
-    const hash = await sha256Hex(val);
-    if (hash === ACCESS_HASH) {
-      localStorage.setItem('access_granted', '1');
-      unlockApp();
-    } else {
-      errDiv.style.display = 'block';
-    }
+  function gate(text, button, input, action) {
+    $('accessGateModal').style.display = 'flex';
+    $('gateText').textContent = text;
+    $('gateError').textContent = '';
+    $('gateBtn').textContent = button;
+    const field = $('gateInput');
+    field.style.display = input ? 'block' : 'none';
+    field.value = '';
+    field.inputMode = input === 'id' ? 'numeric' : 'text';
+    field.maxLength = input === 'id' ? 4 : 20;
+    const run = async function() {
+      try { await action(field.value.trim()); }
+      catch (e) { $('gateError').textContent = e.name === 'NotAllowedError' ? 'Проверка не пройдена. Попробуйте ещё раз.' : e.message; }
+    };
+    $('gateBtn').onclick = run;
+    field.onkeydown = function(e) { if (e.key === 'Enter') run(); };
   }
-  window.checkAccessPassword = checkAccessPassword;
 
-  function unlockApp() {
-    document.getElementById('accessGateModal').style.display = 'none';
-    document.getElementById('mainApp').style.display = 'block';
-    // Показываем модалку "как тебя зовут", если имя ещё не задано
-    if (!MY_USER_ID) {
-      document.getElementById('nameModal').style.display = 'flex';
-    } else {
-      const el = document.getElementById('currentUserName');
-      if (el) el.textContent = MY_USER_ID;
-    }
+  function askId() {
+    gate('Введите свой ID (4 цифры)', 'Войти', 'id', async function(id) {
+      if (!ALLOWED_IDS.includes(id)) throw new Error('⛔ У вас нет доступа');
+      const staff = await db('staff/' + id);
+      if (staff && staff.cred) throw new Error('Этот ID уже привязан к другому телефону');
+      askName(id);
+    });
+  }
+
+  function askName(id) {
+    gate('Как вас зовут?', 'Сохранить и защитить', 'name', async function(name) {
+      if (name.length < 2) throw new Error('Минимум 2 символа');
+      if (!window.PublicKeyCredential) throw new Error('Этот браузер не поддерживает Face ID / отпечаток');
+      const cred = await navigator.credentials.create({ publicKey: {
+        challenge: rand(),
+        rp: { name: 'Склад' },
+        user: { id: rand(), name: name, displayName: name },
+        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
+        timeout: 60000
+      }});
+      const me = { id: id, name: name, cred: toB64(cred.rawId) };
+      await db('staff/' + id, 'PUT', { name: name, cred: me.cred });
+      localStorage.setItem('staff_me', JSON.stringify(me));
+      unlockApp(me);
+    });
+    $('gateInput').value = STAFF[id];
+  }
+
+  function askBiometry(me) {
+    gate('Здравствуйте, ' + me.name, 'Face ID / отпечаток / PIN', null, async function() {
+      await navigator.credentials.get({ publicKey: {
+        challenge: rand(),
+        allowCredentials: [{ type: 'public-key', id: fromB64(me.cred) }],
+        userVerification: 'required',
+        timeout: 60000
+      }});
+      const staff = await db('staff/' + me.id);
+      if (!ALLOWED_IDS.includes(me.id) || !staff || staff.cred !== me.cred) {
+        localStorage.removeItem('staff_me');
+        askId();
+        return;
+      }
+      unlockApp(me);
+    });
+  }
+
+  let ME = null;
+  function unlockApp(me) {
+    ME = me;
+    MY_USER_ID = me.name;
+    localStorage.setItem('userName', me.name);
+    $('accessGateModal').style.display = 'none';
+    $('mainApp').style.display = 'block';
+    $('currentUserName').textContent = me.name;
+    checkReminders();
+    setInterval(checkReminders, 60000);
+  }
+
+  // ===== НАПОМИНАНИЯ =====
+  const REMIND_TEXT = 'Эй, ты искал этот товар. Будь добр, если ты его продал, измени информацию о нём, чтобы не запутаться в будущем.';
+
+  async function checkReminders() {
+    if (!ME) return;
+    try {
+      const all = await db('reminders/' + ME.id) || {};
+      const id = Object.keys(all).find(function(k) { return all[k].sold || Date.now() - all[k].ts >= REMIND_EVERY_MS; });
+      if (!id) { $('reminderBox').style.display = 'none'; return; }
+      const item = all[id];
+      const path = 'reminders/' + ME.id + '/' + encodeURIComponent(id);
+      $('reminderText').textContent = (item.sold ? 'Ты подтвердил продажу. Осталось изменить количество.' : REMIND_TEXT) + ' Товар: ' + item.name + ' (' + id + ')';
+      $('remYes').style.display = $('remNo').style.display = item.sold ? 'none' : 'block';
+      $('remEdit').style.display = item.sold ? 'block' : 'none';
+      $('remYes').onclick = async function() { await db(path + '/sold', 'PUT', true); checkReminders(); };
+      $('remNo').onclick = async function() { await db(path, 'DELETE'); checkReminders(); };
+      $('remEdit').onclick = function() {
+        $('reminderBox').style.display = 'none';
+        switchTab('Edit');
+        $('editSearchId').value = id;
+        loadProductForEdit(id);
+      };
+      const canAsk = 'Notification' in window && Notification.permission === 'default';
+      $('remNotify').style.display = canAsk ? 'block' : 'none';
+      $('remNotify').onclick = async function() { await Notification.requestPermission(); checkReminders(); };
+      $('reminderBox').style.display = 'block';
+
+      const last = Number(localStorage.getItem('last_notify') || 0);
+      if ('Notification' in window && Notification.permission === 'granted' && 'serviceWorker' in navigator && Date.now() - last >= REMIND_EVERY_MS) {
+        const reg = await navigator.serviceWorker.ready;
+        await reg.showNotification('Склад: ' + item.name, { body: REMIND_TEXT, tag: 'rem-' + id, renotify: true });
+        localStorage.setItem('last_notify', Date.now());
+      }
+    } catch (e) { console.warn('Напоминания:', e); }
+  }
+
+  async function trackReminder(productId, productName, action) {
+    if (!ME) return;
+    const path = 'reminders/' + ME.id + '/' + encodeURIComponent(productId);
+    try {
+      if (action === '🔍 Поиск') {
+        const old = await db(path);
+        if (!old) await db(path, 'PUT', { name: productName || '—', ts: Date.now(), sold: false });
+      } else if (/шт\.|Шкаф|Товар удалён/.test(action)) {
+        await db(path, 'DELETE');
+        checkReminders();
+      }
+    } catch (e) { console.warn('Напоминания:', e); }
   }
 
   // ===== ИЗОБРАЖЕНИЯ ТОВАРОВ =====
@@ -327,6 +442,11 @@
     }
     localStorage.setItem('userName', name);
     MY_USER_ID = name;
+    if (ME) {
+      ME.name = name;
+      localStorage.setItem('staff_me', JSON.stringify(ME));
+      db('staff/' + ME.id + '/name', 'PUT', name).catch(console.warn);
+    }
     document.getElementById('nameModal').style.display = 'none';
     const el = document.getElementById('currentUserName');
     if (el) el.textContent = MY_USER_ID;
@@ -1049,6 +1169,7 @@
   }
 
   async function saveToSharedHistory(productId, productName, action) {
+    trackReminder(productId, productName, action || '🔍 Поиск');
     const entry = {
       id: productId,
       name: productName || '—',
@@ -1394,17 +1515,18 @@
     if (e.key === 'Enter') confirmName();
   });
 
-  // Enter в поле пароля доступа
-  document.getElementById('accessPasswordInput').addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') checkAccessPassword();
-  });
+  // Старый доступ по паролю удаляем, при каждом входе — проверка
+  localStorage.removeItem('access_granted');
+  const savedMe = JSON.parse(localStorage.getItem('staff_me') || 'null');
+  if (savedMe) askBiometry(savedMe); else askId();
 
-  // Проверяем доступ: если пароль уже вводили раньше на этом устройстве — сразу открываем приложение
-  if (localStorage.getItem('access_granted') === '1') {
-    unlockApp();
-  } else {
-    document.getElementById('accessGateModal').style.display = 'flex';
-  }
+  // Повторная проверка после 5 минут в фоне
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (ME && Date.now() - hiddenAt > 5 * 60 * 1000) location.reload();
+    else checkReminders();
+  });
 
   // PWA — регистрация сервис-воркера
   if ('serviceWorker' in navigator) {
