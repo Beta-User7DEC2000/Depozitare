@@ -137,6 +137,7 @@
     <button class="tab-btn" id="tabAdd">➕ Добавить</button>
     <button class="tab-btn" id="tabEdit">✏️ Изменить</button>
     <button class="tab-btn" id="tabHistory">📋 История</button>
+    <button class="tab-btn" id="tabStock">📉 Заказ</button>
   </div>
 
   <!-- Панель Поиска -->
@@ -171,6 +172,16 @@
   </div>
 
   <!-- Панель Истории -->
+  <div id="panelStock" class="panel">
+    <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;color:var(--text);font-size:14px;">
+      Показать, где осталось не больше
+      <input id="stockLimit" type="number" min="0" value="0" style="width:64px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface2);color:var(--text);font-size:16px;">
+      шт.
+    </div>
+    <button id="stockCopy" class="main-btn" style="margin-bottom:12px;">Скопировать список для заказа</button>
+    <div id="stockList" style="color:var(--text);"></div>
+  </div>
+
   <div id="panelHistory" class="panel">
     <div class="history-section">
       <div class="history-section-title">🔎 История по товару (код или название)</div>
@@ -323,6 +334,63 @@
     checkReminders();
     setInterval(checkReminders, 60000);
   }
+
+  // ===== ЧТО ЗАКАНЧИВАЕТСЯ (для заказа) =====
+  let stockRows = [];
+
+  // Находит последнее действие, которое уменьшило количество товара
+  function lastDecrease(events) {
+    const sorted = events.slice().sort(function(a, b) { return b.ts - a.ts; });
+    return sorted.find(function(e) {
+      const a = e.action || '';
+      const m = a.match(/Кол-во: (\d+) → (\d+) шт/);
+      if (m) return Number(m[2]) < Number(m[1]);
+      return /^-\d+ шт\./.test(a) || a.indexOf('🗑 Шкаф удалён') === 0;
+    });
+  }
+
+  async function loadStock() {
+    const box = $('stockList');
+    box.textContent = 'Загрузка...';
+    try {
+      const products = await db('products') || {};
+      const hist = await db('search_history') || {};
+      const byId = {};
+      Object.keys(hist).forEach(function(k) {
+        const e = hist[k];
+        if (e && e.id) (byId[e.id] = byId[e.id] || []).push(e);
+      });
+      const limit = Math.max(0, parseInt($('stockLimit').value, 10) || 0);
+      stockRows = Object.keys(products).map(function(id) {
+        const p = products[id];
+        const total = sumCabinets(p.cabinets || {});
+        return { id: id, name: p.name || '—', total: total, ev: lastDecrease(byId[id] || []) };
+      }).filter(function(r) { return r.total <= limit; })
+        .sort(function(a, b) { return (b.ev ? b.ev.ts : 0) - (a.ev ? a.ev.ts : 0); });
+
+      if (!stockRows.length) { box.textContent = 'Нет товаров, которые заканчиваются.'; return; }
+      const today = getMoldovaTime().slice(0, 10);
+      box.innerHTML = stockRows.map(function(r) {
+        const when = r.ev ? r.ev.dt : 'нет данных в истории';
+        const isToday = r.ev && r.ev.dt && r.ev.dt.slice(0, 10) === today;
+        const who = r.ev ? ' — ' + escHtml(r.ev.user || '?') + ' (' + escHtml(r.ev.action || '') + ')' : '';
+        return '<div style="background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;">' +
+          '<div><strong>' + escHtml(r.name) + '</strong> <span style="color:var(--text-muted)">#' + escHtml(r.id) + '</span></div>' +
+          '<div>Осталось: <strong style="color:var(--red)">' + r.total + ' шт.</strong></div>' +
+          '<div style="font-size:13px;color:var(--text-muted)">' + (isToday ? '🔥 Сегодня, ' : '') + escHtml(when) + who + '</div></div>';
+      }).join('');
+    } catch (e) { box.textContent = 'Ошибка: ' + e.message; }
+  }
+
+  $('stockLimit').addEventListener('change', loadStock);
+  $('stockCopy').addEventListener('click', async function() {
+    const text = stockRows.map(function(r) {
+      return r.name + ' (#' + r.id + ') — осталось ' + r.total + ' шт.' + (r.ev ? ', ' + r.ev.dt + ', ' + (r.ev.user || '?') : '');
+    }).join('\n');
+    try { await navigator.clipboard.writeText(text); this.textContent = '✅ Скопировано'; }
+    catch (e) { alert(text); }
+    const b = this; setTimeout(function() { b.textContent = 'Скопировать список для заказа'; }, 2000);
+  });
 
   // ===== НАПОМИНАНИЯ =====
   const REMIND_TEXT = 'Эй, ты искал этот товар. Будь добр, если ты его продал, измени информацию о нём, чтобы не запутаться в будущем.';
@@ -522,18 +590,19 @@
 
   // Переключение вкладок
   function switchTab(name) {
-    ['Search','Add','Edit','History'].forEach(function(n) {
+    ['Search','Add','Edit','History','Stock'].forEach(function(n) {
       document.getElementById('tab'+n).classList.remove('active');
       document.getElementById('panel'+n).classList.remove('active');
     });
     document.getElementById('tab'+name).classList.add('active');
     document.getElementById('panel'+name).classList.add('active');
+    if (name === 'Stock') loadStock();
     if (name === 'History') {
       loadSharedHistory();
     }
   }
 
-  ['Search','Add','Edit','History'].forEach(function(name) {
+  ['Search','Add','Edit','History','Stock'].forEach(function(name) {
     document.getElementById('tab'+name).addEventListener('click', function() {
       switchTab(name);
     });
