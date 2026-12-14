@@ -241,7 +241,7 @@
   const BASE_URL = "https://storage-assistant-13f70-default-rtdb.europe-west1.firebasedatabase.app";
   const ONE_MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
-  // ===== ДОСТУП ПО ID + БИОМЕТРИЯ =====
+  // ===== ДОСТУП ПО ID (одно устройство на ID) =====
   // Сотрудники: ID и имя
   const STAFF = { "0498": "Boclaci", "1212": "Vengher", "1313": "Lupușor", "1414": "Cuiban", "1515": "Smolev" };
   const ALLOWED_IDS = Object.keys(STAFF);
@@ -258,7 +258,7 @@
     return r.json();
   }
 
-  function gate(text, button, input, action) {
+  function gate(text, button, input, action, auto) {
     $('accessGateModal').style.display = 'flex';
     $('gateText').textContent = text;
     $('gateError').textContent = '';
@@ -268,12 +268,19 @@
     field.value = '';
     field.inputMode = input === 'id' ? 'numeric' : 'text';
     field.maxLength = input === 'id' ? 4 : 20;
+    let first = true;
     const run = async function() {
+      const silent = auto && first;
+      first = false;
       try { await action(field.value.trim()); }
-      catch (e) { $('gateError').textContent = e.name === 'NotAllowedError' ? 'Проверка не пройдена. Попробуйте ещё раз.' : e.message; }
+      catch (e) {
+        if (silent && e.name === 'NotAllowedError') return;
+        $('gateError').textContent = e.name === 'NotAllowedError' ? 'Проверка не пройдена. Попробуйте ещё раз.' : e.message;
+      }
     };
     $('gateBtn').onclick = run;
     field.onkeydown = function(e) { if (e.key === 'Enter') run(); };
+    if (auto) run();
   }
 
   function askId() {
@@ -281,38 +288,20 @@
       if (!ALLOWED_IDS.includes(id)) throw new Error('⛔ У вас нет доступа');
       const staff = await db('staff/' + id);
       if (staff && staff.cred) throw new Error('Этот ID уже привязан к другому телефону');
-      askName(id);
+      await registerDevice(id);
     });
   }
 
-  function askName(id) {
-    gate('Как вас зовут?', 'Сохранить и защитить', 'name', async function(name) {
-      if (name.length < 2) throw new Error('Минимум 2 символа');
-      if (!window.PublicKeyCredential) throw new Error('Этот браузер не поддерживает Face ID / отпечаток');
-      const cred = await navigator.credentials.create({ publicKey: {
-        challenge: rand(),
-        rp: { name: 'Склад' },
-        user: { id: rand(), name: name, displayName: name },
-        pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-        authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' },
-        timeout: 60000
-      }});
-      const me = { id: id, name: name, cred: toB64(cred.rawId) };
-      await db('staff/' + id, 'PUT', { name: name, cred: me.cred });
-      localStorage.setItem('staff_me', JSON.stringify(me));
-      unlockApp(me);
-    });
-    $('gateInput').value = STAFF[id];
+  // Первый вход: ID привязывается к этому устройству, дальше вход автоматический
+  async function registerDevice(id) {
+    const me = { id: id, name: STAFF[id], cred: toB64(rand()) };
+    await db('staff/' + id, 'PUT', { name: me.name, cred: me.cred });
+    localStorage.setItem('staff_me', JSON.stringify(me));
+    unlockApp(me);
   }
 
-  function askBiometry(me) {
-    gate('Здравствуйте, ' + me.name, 'Face ID / отпечаток / PIN', null, async function() {
-      await navigator.credentials.get({ publicKey: {
-        challenge: rand(),
-        allowCredentials: [{ type: 'public-key', id: fromB64(me.cred) }],
-        userVerification: 'required',
-        timeout: 60000
-      }});
+  async function autoEnter(me) {
+    try {
       const staff = await db('staff/' + me.id);
       if (!ALLOWED_IDS.includes(me.id) || !staff || staff.cred !== me.cred) {
         localStorage.removeItem('staff_me');
@@ -320,7 +309,10 @@
         return;
       }
       unlockApp(me);
-    });
+    } catch (e) {
+      gate('Нет связи с базой', 'Повторить', null, function() { return autoEnter(me); });
+      $('gateError').textContent = e.message;
+    }
   }
 
   let ME = null;
@@ -1584,17 +1576,13 @@
     if (e.key === 'Enter') confirmName();
   });
 
-  // Старый доступ по паролю удаляем, при каждом входе — проверка
+  // Старый доступ по паролю удаляем
   localStorage.removeItem('access_granted');
   const savedMe = JSON.parse(localStorage.getItem('staff_me') || 'null');
-  if (savedMe) askBiometry(savedMe); else askId();
+  if (savedMe) autoEnter(savedMe); else askId();
 
-  // Повторная проверка после 5 минут в фоне
-  let hiddenAt = 0;
   document.addEventListener('visibilitychange', function() {
-    if (document.hidden) hiddenAt = Date.now();
-    else if (ME && Date.now() - hiddenAt > 5 * 60 * 1000) location.reload();
-    else checkReminders();
+    if (!document.hidden) checkReminders();
   });
 
   // PWA — регистрация сервис-воркера
